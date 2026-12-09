@@ -14,6 +14,9 @@ enum State {
 const CARTAS_POR_TROCA = {"simples_troca": 1, "dupla_troca": 2}
 const NOME_TROCA = {"simples_troca": "Simples Troca", "dupla_troca": "Dupla Troca"}
 
+# Emitido sempre que a IA termina um turno (inclusive um turno perdido)
+signal turno_ia_terminou
+
 @export var cena_carta: PackedScene
 
 var baralho = Baralho.new()
@@ -31,6 +34,14 @@ var tipo_troca_atual = ""
 
 # Cartas pegas do descarte neste turno: não podem ser descartadas no mesmo turno (regra do PDF)
 var cartas_bloqueadas = []
+
+# Batida falsa: o jogador perde o PRÓXIMO turno
+var pular_turno_humano = false
+var pular_turno_ia = false
+var batida_falsa_neste_turno = false # impede bater de novo no mesmo turno
+
+# Multiplica as pausas da IA (os testes usam um valor pequeno)
+var velocidade_ia := 1.0
 
 @onready var node_mao_humano = $VBoxContainer/MaoHumano
 @onready var node_mao_ia = $VBoxContainer/MaoIA
@@ -68,6 +79,13 @@ func mudar_estado(novo_estado: State):
 	match estado_atual:
 		State.TURNO_HUMANO_COMPRA:
 			cartas_bloqueadas.clear()
+			batida_falsa_neste_turno = false
+			if pular_turno_humano:
+				pular_turno_humano = false
+				mudar_estado(State.TURNO_IA)
+				label_status.text = "Você perdeu este turno por causa da Batida falsa. Vez do Computador..."
+				return
+			atualizar_botoes()
 			label_status.text = "Sua vez! Compre do Monte ou do Descarte, ou use uma carta de Troca."
 		State.TURNO_HUMANO_ESCOLHA_TROCA:
 			label_status.text = "Escolha as cartas no descarte."
@@ -83,7 +101,9 @@ func atualizar_botoes():
 	var na_compra = estado_atual == State.TURNO_HUMANO_COMPRA
 	btn_simples_troca.disabled = not (na_compra and pode_usar_troca("simples_troca"))
 	btn_dupla_troca.disabled = not (na_compra and pode_usar_troca("dupla_troca"))
-	btn_bater.disabled = (estado_atual != State.TURNO_HUMANO_ACAOPRINCIPAL)
+	# A Batida pode ser declarada em qualquer momento do turno (antes ou depois de comprar)
+	var turno_humano = estado_atual in [State.TURNO_HUMANO_COMPRA, State.TURNO_HUMANO_ACAOPRINCIPAL]
+	btn_bater.disabled = not turno_humano or batida_falsa_neste_turno
 
 # A troca substitui a compra: só pode ser usada no início do turno,
 # se houver uma troca ainda não gasta na mão e cartas suficientes no descarte.
@@ -101,21 +121,34 @@ func buscar_carta_troca(mao: Array, tipo: String):
 func tem_carta_especial(tipo: String) -> bool:
 	return buscar_carta_troca(mao_humano, tipo) != null
 
-func comprar_carta(lista_mao, node_pai, oculta: bool = false):
+# Compra uma carta do monte. Retorna false se não houver mais cartas para comprar.
+func comprar_carta(lista_mao, node_pai, oculta: bool = false) -> bool:
 	if monte_compra.is_empty():
-		# Refazer o monte com o descarte, exceto a carta do topo
-		var topo = pilha_descarte.pop_back()
-		monte_compra = pilha_descarte.duplicate()
-		monte_compra.shuffle()
-		pilha_descarte.clear()
-		pilha_descarte.append(topo)
-		atualizar_visual_descarte()
+		refazer_monte()
 		if monte_compra.is_empty():
-			return # Fim de jogo por falta de cartas
+			return false # nem o descarte tem cartas para refazer o monte
 
 	var dados_carta = monte_compra.pop_back()
 	adicionar_na_mao(dados_carta, lista_mao, node_pai, oculta)
 	atualizar_visual_monte()
+	return true
+
+# Refaz o monte com o descarte embaralhado, deixando só a carta do topo no descarte
+func refazer_monte():
+	if pilha_descarte.size() <= 1:
+		return
+	var topo = pilha_descarte.pop_back()
+	monte_compra = pilha_descarte.duplicate()
+	monte_compra.shuffle()
+	pilha_descarte.clear()
+	pilha_descarte.append(topo)
+	atualizar_visual_descarte()
+	atualizar_visual_monte()
+
+func encerrar_partida(mensagem: String):
+	estado_atual = State.FIM_JOGO
+	atualizar_botoes()
+	label_status.text = mensagem
 
 func adicionar_na_mao(dados_carta, lista_mao, node_pai, oculta: bool = false):
 	var carta_v = instanciar_carta_visual(dados_carta, node_pai)
@@ -168,7 +201,9 @@ func _input(event):
 				_comprar_do_descarte()
 
 func _comprar_do_monte():
-	comprar_carta(mao_humano, node_mao_humano)
+	if not comprar_carta(mao_humano, node_mao_humano):
+		encerrar_partida("Empate! Acabaram as cartas do monte e do descarte.")
+		return
 	mudar_estado(State.TURNO_HUMANO_ACAOPRINCIPAL)
 
 func _comprar_do_descarte():
@@ -262,17 +297,31 @@ func realizar_descarte(carta_visual):
 
 # IA
 func jogada_da_ia():
-	await get_tree().create_timer(1.5).timeout
+	await get_tree().create_timer(1.5 * velocidade_ia).timeout
+	if estado_atual != State.TURNO_IA:
+		return
+
+	if pular_turno_ia:
+		pular_turno_ia = false
+		label_status.text = "O Computador perdeu este turno (Batida falsa)."
+		await get_tree().create_timer(1.0 * velocidade_ia).timeout
+		if estado_atual == State.TURNO_IA:
+			mudar_estado(State.TURNO_HUMANO_COMPRA)
+			turno_ia_terminou.emit()
+		return
 
 	# Verifica se a IA pode bater
 	if verificar_vitoria(mao_ia):
-		label_status.text = "IA Venceu!"
-		mudar_estado(State.FIM_JOGO)
+		encerrar_partida("O Computador bateu e venceu!")
 		return
 
 	# IA compra do monte
-	comprar_carta(mao_ia, node_mao_ia, true)
-	await get_tree().create_timer(1.0).timeout
+	if not comprar_carta(mao_ia, node_mao_ia, true):
+		encerrar_partida("Empate! Acabaram as cartas do monte e do descarte.")
+		return
+	await get_tree().create_timer(1.0 * velocidade_ia).timeout
+	if estado_atual != State.TURNO_IA:
+		return
 
 	# IA descarta a primeira carta que não ajuda nas trincas
 	var carta_descarte = mao_ia.pick_random()
@@ -284,15 +333,21 @@ func jogada_da_ia():
 	adicionar_ao_descarte(dados)
 
 	mudar_estado(State.TURNO_HUMANO_COMPRA)
+	turno_ia_terminou.emit()
 
 # VITÓRIA
 func _on_btn_bater():
+	if btn_bater.disabled:
+		return
 	if verificar_vitoria(mao_humano):
-		label_status.text = "Você venceu!"
-		mudar_estado(State.FIM_JOGO)
+		encerrar_partida("Você bateu com 3 trincas e venceu!")
 	else:
-		label_status.text = "Batida Falsa! Você perde um turno."
-		mudar_estado(State.TURNO_IA) # Pula o turno atual ou a próxima rodada
+		# Batida falsa: o jogador termina o turno atual normalmente e perde o próximo
+		pular_turno_humano = true
+		batida_falsa_neste_turno = true
+		atualizar_botoes()
+		var trincas = contar_trincas(dados_da_mao(mao_humano))
+		label_status.text = "Batida falsa! Você tem %d trinca(s). Termine este turno: você vai perder o próximo." % trincas
 
 func verificar_vitoria(mao) -> bool:
 	return Regras.tem_batida(dados_da_mao(mao))
