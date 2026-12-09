@@ -14,7 +14,16 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 
 [application]
 
-config/name="Jogo das Combinações Químicas"
+config/name="Pife das Combinações Químicas"
 run/main_scene="res://scenes/Menu.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
-config/icon="res://icon.svg"
+config/icon="res://icone.png"
+
+[display]
+
+window/stretch/mode="canvas_items"
+window/stretch/aspect="keep"
+
+[rendering]
+
+renderer/rendering_method.web="gl_compatibility"
