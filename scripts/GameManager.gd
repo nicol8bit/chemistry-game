@@ -245,53 +245,17 @@ func _on_btn_bater():
 		mudar_estado(State.TURNO_IA) # Pula o turno atual ou a próxima rodada
 
 func verificar_vitoria(mao) -> bool:
+	return Regras.tem_batida(dados_da_mao(mao))
+
+func dados_da_mao(mao) -> Array:
 	var dados_mao = []
 	for c in mao:
 		dados_mao.append(c.dados_carta)
-		
-	var trincas = contar_trincas(dados_mao)
-	return trincas >= 3
+	return dados_mao
 
 func contar_trincas(dados_mao: Array) -> int:
-	var contagem_por_grupo = {}
-	var coringas = 0
-	
-	for dados in dados_mao:
-		if dados.get("tipo_carta") == "especial":
-			if dados.get("subtipo_especial") == "coringa":
-				coringas += 1
-		elif dados.has("id"):
-			# Agrupar pelo ID da reação
-			var grupo_reacao = floor((dados.id - 1) / 4)
-			if not contagem_por_grupo.has(grupo_reacao):
-				contagem_por_grupo[grupo_reacao] = 0
-			contagem_por_grupo[grupo_reacao] += 1
-			
-	var trincas_formadas = 0
-	
-	# Verificar trincas completas sem coringa
-	for grupo in contagem_por_grupo.keys():
-		while contagem_por_grupo[grupo] >= 3:
-			trincas_formadas += 1
-			contagem_por_grupo[grupo] -= 3
-			
-	# Verificar trincas parciais usando coringas
-	var necessidades = []
-	for grupo in contagem_por_grupo.keys():
-		var qtd = contagem_por_grupo[grupo]
-		if qtd == 2:
-			necessidades.append(1) 
-		elif qtd == 1:
-			necessidades.append(2) 
-			
-	# Priorizar formar trincas que precisam de 1 coringa
-	necessidades.sort() 
-	for nec in necessidades:
-		if coringas >= nec:
-			coringas -= nec
-			trincas_formadas += 1
-			
-	return trincas_formadas
+	return Regras.contar_trincas(dados_mao)
+
 #Marcar cartas de troca como utilizadas
 func marcar_troca_como_gasta(dados_carta: Dictionary):
 	var subtipo = dados_carta.get("subtipo_especial", "")
