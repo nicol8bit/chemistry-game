@@ -11,6 +11,8 @@ var arte_frente: Texture2D = null
 var arte_verso: Texture2D = preload("res://artes_cartas/back/row-1-column-1.png")
 var oculta: bool = false
 
+var selecionavel: bool = true
+
 func _ready():
 	pivot_offset = custom_minimum_size / 2.0
 	mouse_entered.connect(_on_mouse_entered)

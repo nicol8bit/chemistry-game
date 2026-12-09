@@ -22,6 +22,11 @@ var mao_ia = []
 
 var duplo_descarte = false
 
+var modo_troca = false
+var quantidade_troca = 0
+var cartas_selecionadas = []
+var carta_troca_atual = null
+
 @onready var node_mao_humano = $VBoxContainer/MaoHumano
 @onready var node_mao_ia = $VBoxContainer/MaoIA
 @onready var node_monte_compra = $VBoxContainer/Mesa/MonteCompra/MonteHolder
@@ -76,7 +81,7 @@ func atualizar_botoes():
 
 func tem_carta_especial(tipo: String) -> bool:
 	for c in mao_humano:
-		if c.dados_carta.get("tipo_carta") == "especial" and c.dados_carta.get("subtipo_especial") == tipo:
+		if c.dados_carta.get("tipo_carta") == "especial" and c.dados_carta.get("subtipo_especial") == tipo and not c.dados_carta.get("efeito_usado", false):
 			return true
 	return false
 
@@ -170,6 +175,7 @@ func usar_carta_troca(tipo: String, quantidade: int):
 		if c.dados_carta.get("tipo_carta") == "especial" and c.dados_carta.get("subtipo_especial") == tipo:
 			mao_humano.erase(c)
 			var dados = c.dados_carta
+			marcar_troca_como_gasta(dados)
 			c.queue_free()
 			adicionar_ao_descarte(dados)
 			break
@@ -193,6 +199,7 @@ func usar_carta_troca(tipo: String, quantidade: int):
 func realizar_descarte(carta_visual):
 	mao_humano.erase(carta_visual)
 	var dados = carta_visual.dados_carta
+	marcar_troca_como_gasta(dados)
 	carta_visual.queue_free()
 	
 	adicionar_ao_descarte(dados)
@@ -221,6 +228,7 @@ func jogada_da_ia():
 	var carta_descarte = mao_ia.pick_random()
 	mao_ia.erase(carta_descarte)
 	var dados = carta_descarte.dados_carta
+	marcar_troca_como_gasta(dados)
 	carta_descarte.queue_free()
 	
 	adicionar_ao_descarte(dados)
@@ -284,3 +292,8 @@ func contar_trincas(dados_mao: Array) -> int:
 			trincas_formadas += 1
 			
 	return trincas_formadas
+#Marcar cartas de troca como utilizadas
+func marcar_troca_como_gasta(dados_carta: Dictionary):
+	var subtipo = dados_carta.get("subtipo_especial", "")
+	if subtipo == "simples_troca" or subtipo == "dupla_troca":
+		dados_carta["efeito_usado"] = true
