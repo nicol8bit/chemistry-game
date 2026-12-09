@@ -43,6 +43,9 @@ var batida_falsa_neste_turno = false # impede bater de novo no mesmo turno
 # Multiplica as pausas da IA (os testes usam um valor pequeno)
 var velocidade_ia := 1.0
 
+# Resumo do que a IA fez no último turno (mostrado na vez do humano)
+var resumo_ia := ""
+
 @onready var node_mao_humano = $VBoxContainer/MaoHumano
 @onready var node_mao_ia = $VBoxContainer/MaoIA
 @onready var node_monte_compra = $VBoxContainer/Mesa/MonteCompra/MonteHolder
@@ -87,6 +90,8 @@ func mudar_estado(novo_estado: State):
 				return
 			atualizar_botoes()
 			label_status.text = "Sua vez! Compre do Monte ou do Descarte, ou use uma carta de Troca."
+			if resumo_ia != "":
+				label_status.text = "Computador %s\nSua vez!" % resumo_ia
 		State.TURNO_HUMANO_ESCOLHA_TROCA:
 			label_status.text = "Escolha as cartas no descarte."
 		State.TURNO_HUMANO_ACAOPRINCIPAL:
@@ -249,27 +254,11 @@ func confirmar_troca(indices: Array):
 	if carta_troca_atual == null or indices.size() != CARTAS_POR_TROCA[tipo_troca_atual]:
 		return
 
-	# 1. Tira as cartas escolhidas da pilha (do maior índice para o menor, para não deslocar)
-	var ordenados = indices.duplicate()
-	ordenados.sort()
-	ordenados.reverse()
-	var escolhidas = []
-	for i in ordenados:
-		escolhidas.append(pilha_descarte[i])
-		pilha_descarte.remove_at(i)
-
-	# 2. A carta de troca sai da mão, perde a habilidade e vai para o descarte
-	mao_humano.erase(carta_troca_atual)
-	var dados_troca = carta_troca_atual.dados_carta
-	marcar_troca_como_gasta(dados_troca)
-	carta_troca_atual.queue_free()
-	adicionar_ao_descarte(dados_troca)
-
-	# 3. As cartas escolhidas entram na mão
+	var pegas = executar_troca(mao_humano, node_mao_humano, carta_troca_atual, indices, false)
+	cartas_bloqueadas.append_array(pegas)
 	var nomes = []
-	for dados in escolhidas:
-		cartas_bloqueadas.append(adicionar_na_mao(dados, mao_humano, node_mao_humano))
-		nomes.append(dados.get("nome", "?"))
+	for c in pegas:
+		nomes.append(c.dados_carta.get("nome", "?"))
 
 	var tipo = tipo_troca_atual
 	carta_troca_atual = null
@@ -281,6 +270,31 @@ func confirmar_troca(indices: Array):
 	else:
 		mudar_estado(State.TURNO_HUMANO_ACAOPRINCIPAL)
 		label_status.text = "Dupla Troca: você pegou %s. Agora descarte 1 carta." % " e ".join(nomes)
+
+# Executa uma troca para qualquer jogador. Retorna as cartas visuais que entraram na mão.
+# indices: posições escolhidas na pilha_descarte (antes de a troca entrar nela)
+func executar_troca(mao: Array, node_mao, carta_troca, indices: Array, oculta: bool) -> Array:
+	# 1. Tira as cartas escolhidas da pilha (do maior índice para o menor, para não deslocar)
+	var ordenados = indices.duplicate()
+	ordenados.sort()
+	ordenados.reverse()
+	var escolhidas = []
+	for i in ordenados:
+		escolhidas.append(pilha_descarte[i])
+		pilha_descarte.remove_at(i)
+
+	# 2. A carta de troca sai da mão, perde a habilidade e vai para o descarte
+	mao.erase(carta_troca)
+	var dados_troca = carta_troca.dados_carta
+	marcar_troca_como_gasta(dados_troca)
+	carta_troca.queue_free()
+	adicionar_ao_descarte(dados_troca)
+
+	# 3. As cartas escolhidas entram na mão
+	var pegas = []
+	for dados in escolhidas:
+		pegas.append(adicionar_na_mao(dados, mao, node_mao, oculta))
+	return pegas
 
 func realizar_descarte(carta_visual):
 	if carta_visual in cartas_bloqueadas:
@@ -296,7 +310,13 @@ func realizar_descarte(carta_visual):
 	mudar_estado(State.TURNO_IA)
 
 # IA
+# Joga o turno da IA e avisa quando termina (por qualquer motivo: fim normal,
+# turno perdido, vitória ou empate)
 func jogada_da_ia():
+	await _executar_turno_ia()
+	turno_ia_terminou.emit()
+
+func _executar_turno_ia():
 	await get_tree().create_timer(1.5 * velocidade_ia).timeout
 	if estado_atual != State.TURNO_IA:
 		return
@@ -307,33 +327,71 @@ func jogada_da_ia():
 		await get_tree().create_timer(1.0 * velocidade_ia).timeout
 		if estado_atual == State.TURNO_IA:
 			mudar_estado(State.TURNO_HUMANO_COMPRA)
-			turno_ia_terminou.emit()
 		return
 
-	# Verifica se a IA pode bater
-	if verificar_vitoria(mao_ia):
-		encerrar_partida("O Computador bateu e venceu!")
+	# A IA bate assim que tiver 3 trincas (a Batida pode ser em qualquer momento do turno)
+	if ia_tenta_bater():
 		return
 
-	# IA compra do monte
-	if not comprar_carta(mao_ia, node_mao_ia, true):
-		encerrar_partida("Empate! Acabaram as cartas do monte e do descarte.")
-		return
+	# 1. Início do turno: monte, topo do descarte ou carta de troca
+	var escolha = IA.escolher_compra(dados_da_mao(mao_ia), pilha_descarte)
+	var bloqueadas_ia = [] # ids que a IA pegou do descarte e não pode descartar
+	var resumo = []
+
+	match escolha.tipo:
+		"descarte":
+			var dados_topo = pilha_descarte.pop_back()
+			atualizar_visual_descarte()
+			adicionar_na_mao(dados_topo, mao_ia, node_mao_ia, true)
+			bloqueadas_ia.append(dados_topo.id)
+			resumo.append("pegou %s do descarte" % dados_topo.get("nome", "?"))
+		"simples_troca", "dupla_troca":
+			var carta_troca = null
+			for c in mao_ia:
+				if c.dados_carta.id == escolha.troca.id:
+					carta_troca = c
+			var pegas = executar_troca(mao_ia, node_mao_ia, carta_troca, escolha.indices, true)
+			for c in pegas:
+				bloqueadas_ia.append(c.dados_carta.id)
+			var qtd = pegas.size()
+			resumo.append("usou %s e pegou %d carta%s do descarte" % [NOME_TROCA[escolha.tipo], qtd, "s" if qtd > 1 else ""])
+		_:
+			if not comprar_carta(mao_ia, node_mao_ia, true):
+				encerrar_partida("Empate! Acabaram as cartas do monte e do descarte.")
+				return
+			resumo.append("comprou do monte")
+
+	label_status.text = "Computador %s..." % resumo[0]
 	await get_tree().create_timer(1.0 * velocidade_ia).timeout
 	if estado_atual != State.TURNO_IA:
 		return
 
-	# IA descarta a primeira carta que não ajuda nas trincas
-	var carta_descarte = mao_ia.pick_random()
-	mao_ia.erase(carta_descarte)
-	var dados = carta_descarte.dados_carta
-	marcar_troca_como_gasta(dados)
-	carta_descarte.queue_free()
+	if ia_tenta_bater():
+		return
 
-	adicionar_ao_descarte(dados)
+	# 2. Descarte (a Simples Troca encerra o turno sem descartar)
+	if escolha.tipo != "simples_troca":
+		var melhor = IA.melhor_descarte(dados_da_mao(mao_ia), bloqueadas_ia)
+		var carta_descarte = null
+		for c in mao_ia:
+			if c.dados_carta.id == melhor.carta.id:
+				carta_descarte = c
+		mao_ia.erase(carta_descarte)
+		var dados = carta_descarte.dados_carta
+		marcar_troca_como_gasta(dados)
+		carta_descarte.queue_free()
+		adicionar_ao_descarte(dados) # a carta descartada fica visível no topo do descarte
 
+	resumo_ia = resumo[0] + "."
 	mudar_estado(State.TURNO_HUMANO_COMPRA)
-	turno_ia_terminou.emit()
+
+func ia_tenta_bater() -> bool:
+	if verificar_vitoria(mao_ia):
+		for c in mao_ia:
+			c.set_oculta(false) # mostra a mão vencedora
+		encerrar_partida("O Computador bateu com 3 trincas e venceu!")
+		return true
+	return false
 
 # VITÓRIA
 func _on_btn_bater():
