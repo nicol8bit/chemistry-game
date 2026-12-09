@@ -46,6 +46,12 @@ var velocidade_ia := 1.0
 # Resumo do que a IA fez no último turno (mostrado na vez do humano)
 var resumo_ia := ""
 
+# Cores das bordas quando "Mostrar trincas" está ligado (uma cor por trinca)
+const CORES_TRINCAS = [Color(0.3, 1.0, 0.4), Color(0.3, 0.85, 1.0), Color(1.0, 0.45, 0.85), Color(1.0, 0.6, 0.2)]
+var mostrar_trincas := false
+var check_trincas: CheckButton
+var tela_fim: TelaFim = null
+
 @onready var node_mao_humano = $VBoxContainer/MaoHumano
 @onready var node_mao_ia = $VBoxContainer/MaoIA
 @onready var node_monte_compra = $VBoxContainer/Mesa/MonteCompra/MonteHolder
@@ -61,7 +67,55 @@ func _ready():
 	btn_dupla_troca.pressed.connect(_on_btn_dupla_troca)
 	btn_bater.pressed.connect(_on_btn_bater)
 
+	add_child(ZoomCarta.new())
+	criar_controles_extras()
+	# Soltar uma carta no espaço vazio da mão: vai para a ponta mais próxima
+	node_mao_humano.set_drag_forwarding(Callable(), _pode_soltar_na_mao, _soltar_na_mao)
+
 	iniciar_jogo()
+
+func criar_controles_extras():
+	# "Mostrar trincas": destaca as trincas já formadas na mão (desligado por padrão)
+	check_trincas = CheckButton.new()
+	check_trincas.text = "Mostrar trincas"
+	check_trincas.add_theme_font_size_override("font_size", 15)
+	check_trincas.tooltip_text = "Destaca com cores as trincas que você já formou."
+	check_trincas.toggled.connect(func(ligado):
+		mostrar_trincas = ligado
+		atualizar_destaque_trincas())
+	node_monte_compra.get_parent().add_child(check_trincas)
+
+	# Botão de regras no canto
+	var btn_regras = Button.new()
+	btn_regras.text = "?"
+	btn_regras.tooltip_text = "Regras do jogo"
+	btn_regras.add_theme_font_size_override("font_size", 22)
+	btn_regras.position = Vector2(12, 12)
+	btn_regras.custom_minimum_size = Vector2(44, 44)
+	btn_regras.pressed.connect(func(): add_child(PainelRegras.new()))
+	add_child(btn_regras)
+
+func _pode_soltar_na_mao(_posicao, dados) -> bool:
+	return dados is Carta and dados.arrastavel and dados.get_parent() == node_mao_humano
+
+func _soltar_na_mao(posicao, dados):
+	var primeira = node_mao_humano.get_child(0)
+	if posicao.x < primeira.position.x:
+		node_mao_humano.move_child(dados, 0)
+	else:
+		node_mao_humano.move_child(dados, node_mao_humano.get_child_count() - 1)
+
+# Pinta uma borda colorida em cada trinca formada (se "Mostrar trincas" estiver ligado)
+func atualizar_destaque_trincas():
+	var cor_por_id = {}
+	if mostrar_trincas:
+		var trincas = Regras.encontrar_trincas(dados_da_mao(mao_humano))
+		for i in range(trincas.size()):
+			for d in trincas[i]:
+				cor_por_id[d.id] = CORES_TRINCAS[i % CORES_TRINCAS.size()]
+	for c in mao_humano:
+		var id = c.dados_carta.id
+		c.destacar(cor_por_id.has(id), cor_por_id.get(id, Color.WHITE))
 
 func iniciar_jogo():
 	monte_compra = baralho.embaralhar()
@@ -150,10 +204,21 @@ func refazer_monte():
 	atualizar_visual_descarte()
 	atualizar_visual_monte()
 
-func encerrar_partida(mensagem: String):
+# resultado: "vitoria" (humano), "derrota" (IA venceu) ou "empate"
+func encerrar_partida(mensagem: String, resultado: String = "empate"):
 	estado_atual = State.FIM_JOGO
 	atualizar_botoes()
 	label_status.text = mensagem
+	# Mostra a janela de fim depois de um instante, para dar tempo de ver a mesa
+	get_tree().create_timer(1.2 * velocidade_ia).timeout.connect(_mostrar_tela_fim.bind(resultado, mensagem))
+
+func _mostrar_tela_fim(resultado: String, mensagem: String):
+	if tela_fim != null:
+		return
+	ZoomCarta.esconder_global()
+	tela_fim = TelaFim.new()
+	add_child(tela_fim)
+	tela_fim.abrir(resultado, mensagem)
 
 func adicionar_na_mao(dados_carta, lista_mao, node_pai, oculta: bool = false):
 	var carta_v = instanciar_carta_visual(dados_carta, node_pai)
@@ -162,6 +227,9 @@ func adicionar_na_mao(dados_carta, lista_mao, node_pai, oculta: bool = false):
 		carta_v.desabilitar_clique()
 	carta_v.carta_clicada.connect(_on_carta_clicada)
 	lista_mao.append(carta_v)
+	if lista_mao == mao_humano:
+		carta_v.arrastavel = true
+		atualizar_destaque_trincas()
 	return carta_v
 
 func atualizar_visual_monte():
@@ -288,6 +356,8 @@ func executar_troca(mao: Array, node_mao, carta_troca, indices: Array, oculta: b
 	var dados_troca = carta_troca.dados_carta
 	marcar_troca_como_gasta(dados_troca)
 	carta_troca.queue_free()
+	if mao == mao_humano:
+		atualizar_destaque_trincas()
 	adicionar_ao_descarte(dados_troca)
 
 	# 3. As cartas escolhidas entram na mão
@@ -305,6 +375,7 @@ func realizar_descarte(carta_visual):
 	var dados = carta_visual.dados_carta
 	marcar_troca_como_gasta(dados)
 	carta_visual.queue_free()
+	atualizar_destaque_trincas()
 
 	adicionar_ao_descarte(dados)
 	mudar_estado(State.TURNO_IA)
@@ -389,7 +460,7 @@ func ia_tenta_bater() -> bool:
 	if verificar_vitoria(mao_ia):
 		for c in mao_ia:
 			c.set_oculta(false) # mostra a mão vencedora
-		encerrar_partida("O Computador bateu com 3 trincas e venceu!")
+		encerrar_partida("O Computador bateu com 3 trincas e venceu!", "derrota")
 		return true
 	return false
 
@@ -398,7 +469,7 @@ func _on_btn_bater():
 	if btn_bater.disabled:
 		return
 	if verificar_vitoria(mao_humano):
-		encerrar_partida("Você bateu com 3 trincas e venceu!")
+		encerrar_partida("Você bateu com 3 trincas e venceu!", "vitoria")
 	else:
 		# Batida falsa: o jogador termina o turno atual normalmente e perde o próximo
 		pular_turno_humano = true
